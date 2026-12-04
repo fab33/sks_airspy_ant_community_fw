@@ -3,7 +3,7 @@ name: Builder
 on:
   push:
     branches:
-      - "*"
+      - "**"
     tags:
       - v*
   # will run in PR target scope with secret access
@@ -26,14 +26,16 @@ jobs:
       - name: Install Dependencies + West + NRF Util
         run: |
           sudo apt update
-          sudo apt install --no-install-recommends \
+          sudo apt install -y --no-install-recommends \
             curl \
             git \
-            python3 python3-pip \
+            openssl \
+            python3 \
+            python3-pip
 
           pip3 install --break-system-packages west
 
-          curl https://files.nordicsemi.com/artifactory/swtools/external/nrfutil/executables/x86_64-unknown-linux-gnu/nrfutil -o /usr/local/bin/nrfutil
+          curl -fSL https://files.nordicsemi.com/artifactory/swtools/external/nrfutil/executables/x86_64-unknown-linux-gnu/nrfutil -o /usr/local/bin/nrfutil
           chmod +x /usr/local/bin/nrfutil
           nrfutil install toolchain-manager
 
@@ -62,14 +64,9 @@ jobs:
           cd /home/runner/ncs/sdks/${NRF_SDK_VERSION}/
           west update
 
-          ## install ant SDK
-          # allow access
-          git config --global credential.helper cache
-          git ls-remote https://SKS_AIRSPY_ANT_TOKEN:${{ secrets.SKS_AIRSPY_ANT_TOKEN }}@github.com/ant-nrfconnect/sdk-ant > /dev/null
-          # fetch ant SDK
+          ## install ant SDK (public repo, no token required)
           west config manifest.group-filter +ant
           west update
-          pushd /home/runner/ncs/sdks/${NRF_SDK_VERSION}/ant && git apply --whitespace=fix ${{ github.workspace }}/ant_sdk_nrf52832.patch && popd
           west list ant
 
           # finalize sdk install
@@ -90,14 +87,29 @@ jobs:
           ref: ${{ github.event.pull_request.head.sha || github.ref }}
           repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
           allow-unsafe-pr-checkout: true
-          
+
+      - name: Patch ANT SDK for nRF52832
+        run: |
+          if git -C /home/runner/ncs/sdks/${NRF_SDK_VERSION}/ant apply --check --whitespace=fix "${{ github.workspace }}/ant_sdk_nrf52832.patch" 2>/dev/null; then
+            git -C /home/runner/ncs/sdks/${NRF_SDK_VERSION}/ant apply --whitespace=fix "${{ github.workspace }}/ant_sdk_nrf52832.patch"
+          else
+            echo "ANT SDK patch already applied or not applicable."
+          fi
+
       - name: Build Application
         id: app-build
         working-directory: /home/runner/ncs/sdks/${{ env.NRF_SDK_VERSION }}/
+        env:
+          MCUBOOT_SIGNING_KEY: ${{ secrets.MCUBOOT_SIGNING_KEY }}
         run: |
-          echo "${{ secrets.MCUBOOT_SIGNING_KEY }}" > ${{ github.workspace }}/mcuboot.pem
-          nrfutil toolchain-manager launch -- west build --board sks_airspy --build-dir ${{ github.workspace }}/build/ --no-sysbuild ${{ github.workspace }}
-          rm ${{ github.workspace }}/mcuboot.pem
+          trap 'rm -f "${{ github.workspace }}/mcuboot.pem"' EXIT
+          if [ -n "$MCUBOOT_SIGNING_KEY" ]; then
+            printf '%s\n' "$MCUBOOT_SIGNING_KEY" > "${{ github.workspace }}/mcuboot.pem"
+          else
+            echo "::warning::Secret MCUBOOT_SIGNING_KEY is not set. Using an ephemeral RSA-2048 key (merged.hex works via SWD, but configure MCUBOOT_SIGNING_KEY for persistent OTA DFU upgrades)."
+            openssl genrsa -traditional -out "${{ github.workspace }}/mcuboot.pem" 2048
+          fi
+          nrfutil toolchain-manager launch -- west build --board sks_airspy --build-dir "${{ github.workspace }}/build/" --no-sysbuild "${{ github.workspace }}"
 
       - name: Save Artifacts
         uses: actions/upload-artifact@v4
@@ -111,6 +123,8 @@ jobs:
 
   release:
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     if: ${{ startsWith(github.ref, 'refs/tags/v') && github.event_name != 'pull_request_target'}}
     env:
       VERSION_TAG_NAME: ${{ github.ref_name }}
