@@ -18,6 +18,8 @@
 #include <zephyr/logging/log_backend_ble.h>
 #endif
 
+#include "app_version.h"
+#include "ant.h"
 #include "bluetooth.h"
 #include "common.h"
 #include "settings.h"
@@ -79,6 +81,23 @@ K_WORK_DELAYABLE_DEFINE(reboot_work, reboot_work_wrapper);
 
 #define DEVICE_ID_SIZE 2
 
+static ssize_t cfg_srv_devid_on_read_cb(struct bt_conn *conn,
+			  const struct bt_gatt_attr *attr,
+			  void *buf,
+			  uint16_t len,
+			  uint16_t offset)
+{
+	uint16_t device_id = 0;
+	if (load_immediate_value(DEVICE_ID_SETTINGS_KEY, &device_id, sizeof(device_id)) != EXIT_SUCCESS ||
+	    device_id == 0x0000U) {
+		device_id = get_hwid_16bit();
+	}
+
+	uint8_t le_val[2];
+	sys_put_le16(device_id, le_val);
+	return bt_gatt_attr_read(conn, attr, buf, len, offset, le_val, sizeof(le_val));
+}
+
 static ssize_t cfg_srv_devid_chrx_on_write_cb(struct bt_conn *conn,
 			  const struct bt_gatt_attr *attr,
 			  const void *buf,
@@ -86,6 +105,7 @@ static ssize_t cfg_srv_devid_chrx_on_write_cb(struct bt_conn *conn,
 			  uint16_t offset,
 			  uint8_t flags)
 {
+	ARG_UNUSED(flags);
 	LOG_DBG("Received BT data, handle %d, conn %p", attr->handle, (void *)conn);
 
 	if (offset != 0)
@@ -124,14 +144,280 @@ static ssize_t cfg_srv_devid_chrx_on_write_cb(struct bt_conn *conn,
 	return len;
 }
 
+static ssize_t cfg_srv_role_on_read_cb(struct bt_conn *conn,
+			  const struct bt_gatt_attr *attr,
+			  void *buf,
+			  uint16_t len,
+			  uint16_t offset)
+{
+	uint8_t role = (uint8_t)ant_tpms_get_role();
+	return bt_gatt_attr_read(conn, attr, buf, len, offset, &role, sizeof(role));
+}
+
+static ssize_t cfg_srv_role_on_write_cb(struct bt_conn *conn,
+			  const struct bt_gatt_attr *attr,
+			  const void *buf,
+			  uint16_t len,
+			  uint16_t offset,
+			  uint8_t flags)
+{
+	ARG_UNUSED(conn);
+	ARG_UNUSED(attr);
+	ARG_UNUSED(flags);
+
+	if (offset != 0) {
+		return BT_GATT_ERR(BT_ATT_ERR_INVALID_OFFSET);
+	}
+	if (len != 1U) {
+		return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
+	}
+
+	uint8_t role = ((const uint8_t *)buf)[0];
+	int rc = ant_tpms_set_role((ant_tpms_role_t)role);
+	if (rc == -EINVAL) {
+		return BT_GATT_ERR(BT_ATT_ERR_VALUE_NOT_ALLOWED);
+	}
+	if (rc != 0) {
+		return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
+	}
+	return len;
+}
+
+static ssize_t cfg_srv_alarm_low_on_read_cb(struct bt_conn *conn,
+			  const struct bt_gatt_attr *attr,
+			  void *buf,
+			  uint16_t len,
+			  uint16_t offset)
+{
+	uint8_t le_val[2];
+	sys_put_le16(ant_tpms_get_alarm_low(), le_val);
+	return bt_gatt_attr_read(conn, attr, buf, len, offset, le_val, sizeof(le_val));
+}
+
+static ssize_t cfg_srv_alarm_low_on_write_cb(struct bt_conn *conn,
+			  const struct bt_gatt_attr *attr,
+			  const void *buf,
+			  uint16_t len,
+			  uint16_t offset,
+			  uint8_t flags)
+{
+	ARG_UNUSED(conn);
+	ARG_UNUSED(attr);
+	ARG_UNUSED(flags);
+
+	if (offset != 0) {
+		return BT_GATT_ERR(BT_ATT_ERR_INVALID_OFFSET);
+	}
+	if (len != 2U) {
+		return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
+	}
+
+	int rc = ant_tpms_set_alarm_low(sys_get_le16(buf));
+	if (rc == -EINVAL) {
+		return BT_GATT_ERR(BT_ATT_ERR_VALUE_NOT_ALLOWED);
+	}
+	if (rc != 0) {
+		return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
+	}
+	return len;
+}
+
+static ssize_t cfg_srv_alarm_high_on_read_cb(struct bt_conn *conn,
+			  const struct bt_gatt_attr *attr,
+			  void *buf,
+			  uint16_t len,
+			  uint16_t offset)
+{
+	uint8_t le_val[2];
+	sys_put_le16(ant_tpms_get_alarm_high(), le_val);
+	return bt_gatt_attr_read(conn, attr, buf, len, offset, le_val, sizeof(le_val));
+}
+
+static ssize_t cfg_srv_alarm_high_on_write_cb(struct bt_conn *conn,
+			  const struct bt_gatt_attr *attr,
+			  const void *buf,
+			  uint16_t len,
+			  uint16_t offset,
+			  uint8_t flags)
+{
+	ARG_UNUSED(conn);
+	ARG_UNUSED(attr);
+	ARG_UNUSED(flags);
+
+	if (offset != 0) {
+		return BT_GATT_ERR(BT_ATT_ERR_INVALID_OFFSET);
+	}
+	if (len != 2U) {
+		return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
+	}
+
+	int rc = ant_tpms_set_alarm_high(sys_get_le16(buf));
+	if (rc == -EINVAL) {
+		return BT_GATT_ERR(BT_ATT_ERR_VALUE_NOT_ALLOWED);
+	}
+	if (rc != 0) {
+		return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
+	}
+	return len;
+}
+
+static ssize_t cfg_srv_press_offset_on_read_cb(struct bt_conn *conn,
+			  const struct bt_gatt_attr *attr,
+			  void *buf,
+			  uint16_t len,
+			  uint16_t offset)
+{
+	uint8_t le_val[2];
+	sys_put_le16((uint16_t)ant_tpms_get_pressure_offset(), le_val);
+	return bt_gatt_attr_read(conn, attr, buf, len, offset, le_val, sizeof(le_val));
+}
+
+static ssize_t cfg_srv_press_offset_on_write_cb(struct bt_conn *conn,
+			  const struct bt_gatt_attr *attr,
+			  const void *buf,
+			  uint16_t len,
+			  uint16_t offset,
+			  uint8_t flags)
+{
+	ARG_UNUSED(conn);
+	ARG_UNUSED(attr);
+	ARG_UNUSED(flags);
+
+	if (offset != 0) {
+		return BT_GATT_ERR(BT_ATT_ERR_INVALID_OFFSET);
+	}
+	if (len != 2U) {
+		return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
+	}
+
+	int16_t press_offset = (int16_t)sys_get_le16(buf);
+	int rc = ant_tpms_set_pressure_offset(press_offset);
+	if (rc == -EINVAL) {
+		return BT_GATT_ERR(BT_ATT_ERR_VALUE_NOT_ALLOWED);
+	}
+	if (rc != 0) {
+		return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
+	}
+	return len;
+}
+
+static ssize_t cfg_srv_tx_power_on_read_cb(struct bt_conn *conn,
+			  const struct bt_gatt_attr *attr,
+			  void *buf,
+			  uint16_t len,
+			  uint16_t offset)
+{
+	uint8_t lvl = ant_tpms_get_tx_power();
+	return bt_gatt_attr_read(conn, attr, buf, len, offset, &lvl, sizeof(lvl));
+}
+
+static ssize_t cfg_srv_tx_power_on_write_cb(struct bt_conn *conn,
+			  const struct bt_gatt_attr *attr,
+			  const void *buf,
+			  uint16_t len,
+			  uint16_t offset,
+			  uint8_t flags)
+{
+	ARG_UNUSED(conn);
+	ARG_UNUSED(attr);
+	ARG_UNUSED(flags);
+
+	if (offset != 0) {
+		return BT_GATT_ERR(BT_ATT_ERR_INVALID_OFFSET);
+	}
+	if (len != 1U) {
+		return BT_GATT_ERR(BT_ATT_ERR_INVALID_ATTRIBUTE_LEN);
+	}
+
+	uint8_t lvl = ((const uint8_t *)buf)[0];
+	int rc = ant_tpms_set_tx_power(lvl);
+	if (rc == -EINVAL) {
+		return BT_GATT_ERR(BT_ATT_ERR_VALUE_NOT_ALLOWED);
+	}
+	if (rc != 0) {
+		return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
+	}
+	return len;
+}
+
+static ssize_t cfg_srv_diag_on_read_cb(struct bt_conn *conn,
+			  const struct bt_gatt_attr *attr,
+			  void *buf,
+			  uint16_t len,
+			  uint16_t offset)
+{
+	struct ant_tpms_diagnostics_t diag;
+	ant_tpms_get_diagnostics(&diag);
+
+	char text[80];
+	int n;
+	if (diag.has_reading) {
+		n = snprintf(text, sizeof(text),
+			     "P=%d(%u)hPa T=%dC V=%dmV F=%02X FW=%u.%u.%u UP=%us",
+			     diag.raw_pressure_hpa, diag.comp_pressure_hpa,
+			     diag.temperature_c, diag.voltage_mv,
+			     diag.flags,
+			     APP_VERSION_MAJOR, APP_VERSION_MINOR, APP_PATCHLEVEL,
+			     diag.uptime_s);
+	} else {
+		n = snprintf(text, sizeof(text),
+			     "P=N/A T=N/A V=N/A F=00 FW=%u.%u.%u UP=%us",
+			     APP_VERSION_MAJOR, APP_VERSION_MINOR, APP_PATCHLEVEL,
+			     diag.uptime_s);
+	}
+
+	if (n < 0) {
+		return BT_GATT_ERR(BT_ATT_ERR_UNLIKELY);
+	}
+	size_t text_len = ((size_t)n < sizeof(text)) ? (size_t)n : (sizeof(text) - 1U);
+	return bt_gatt_attr_read(conn, attr, buf, len, offset, text, text_len);
+}
+
 
 BT_GATT_SERVICE_DEFINE(
 	cfg_srv,
 	BT_GATT_PRIMARY_SERVICE(BT_CFG_SRV_UUID),
-    BT_GATT_CHARACTERISTIC(BT_CFG_SRV_DEVID_CHRX_UUID,
-                    BT_GATT_CHRC_WRITE_WITHOUT_RESP,
-                    BT_GATT_PERM_WRITE,
-                    NULL, cfg_srv_devid_chrx_on_write_cb, NULL),
+	BT_GATT_CHARACTERISTIC(BT_CFG_SRV_DEVID_CHRX_UUID,
+			       BT_GATT_CHRC_READ | BT_GATT_CHRC_WRITE | BT_GATT_CHRC_WRITE_WITHOUT_RESP,
+			       BT_GATT_PERM_READ | BT_GATT_PERM_WRITE,
+			       cfg_srv_devid_on_read_cb, cfg_srv_devid_chrx_on_write_cb, NULL),
+	BT_GATT_CUD("ANT+ Device ID (u16 LE)", BT_GATT_PERM_READ),
+
+	BT_GATT_CHARACTERISTIC(BT_CFG_SRV_ROLE_CHRX_UUID,
+			       BT_GATT_CHRC_READ | BT_GATT_CHRC_WRITE,
+			       BT_GATT_PERM_READ | BT_GATT_PERM_WRITE,
+			       cfg_srv_role_on_read_cb, cfg_srv_role_on_write_cb, NULL),
+	BT_GATT_CUD("Role (0=None,1=Front,2=Rear)", BT_GATT_PERM_READ),
+
+	BT_GATT_CHARACTERISTIC(BT_CFG_SRV_ALARM_LOW_CHRX_UUID,
+			       BT_GATT_CHRC_READ | BT_GATT_CHRC_WRITE,
+			       BT_GATT_PERM_READ | BT_GATT_PERM_WRITE,
+			       cfg_srv_alarm_low_on_read_cb, cfg_srv_alarm_low_on_write_cb, NULL),
+	BT_GATT_CUD("Alarm Low hPa (u16 LE, 65535=off)", BT_GATT_PERM_READ),
+
+	BT_GATT_CHARACTERISTIC(BT_CFG_SRV_ALARM_HIGH_CHRX_UUID,
+			       BT_GATT_CHRC_READ | BT_GATT_CHRC_WRITE,
+			       BT_GATT_PERM_READ | BT_GATT_PERM_WRITE,
+			       cfg_srv_alarm_high_on_read_cb, cfg_srv_alarm_high_on_write_cb, NULL),
+	BT_GATT_CUD("Alarm High hPa (u16 LE, 65535=off)", BT_GATT_PERM_READ),
+
+	BT_GATT_CHARACTERISTIC(BT_CFG_SRV_PRESS_OFFSET_CHRX_UUID,
+			       BT_GATT_CHRC_READ | BT_GATT_CHRC_WRITE,
+			       BT_GATT_PERM_READ | BT_GATT_PERM_WRITE,
+			       cfg_srv_press_offset_on_read_cb, cfg_srv_press_offset_on_write_cb, NULL),
+	BT_GATT_CUD("Pressure Offset hPa (i16 LE)", BT_GATT_PERM_READ),
+
+	BT_GATT_CHARACTERISTIC(BT_CFG_SRV_TX_POWER_CHRX_UUID,
+			       BT_GATT_CHRC_READ | BT_GATT_CHRC_WRITE,
+			       BT_GATT_PERM_READ | BT_GATT_PERM_WRITE,
+			       cfg_srv_tx_power_on_read_cb, cfg_srv_tx_power_on_write_cb, NULL),
+	BT_GATT_CUD("ANT+ TX Power (0..4)", BT_GATT_PERM_READ),
+
+	BT_GATT_CHARACTERISTIC(BT_CFG_SRV_DIAG_CHRX_UUID,
+			       BT_GATT_CHRC_READ,
+			       BT_GATT_PERM_READ,
+			       cfg_srv_diag_on_read_cb, NULL, NULL),
+	BT_GATT_CUD("Diagnostics (UTF-8)", BT_GATT_PERM_READ),
 );
 
 // END config service

@@ -3,6 +3,7 @@
  * SPDX-License-Identifier: MPL-2.0
  */
 
+#include <errno.h>
 #include <stdbool.h>
 #include <zephyr/kernel.h>
 #include <zephyr/sys/atomic.h>
@@ -38,6 +39,11 @@ static atomic_t ant_started = ATOMIC_INIT(0);
 
 static bool has_pressure_reading;
 static int16_t last_pressure_hpa;
+static int8_t last_temperature_c;
+static int16_t last_filtered_voltage_mv;
+static uint8_t last_sensor_flags;
+static int16_t pressure_offset_hpa;
+static uint8_t tx_power_level = ANT_TPMS_TX_POWER_DEFAULT;
 static struct sensor_volt_filter_t volt_filter;
 
 static struct {
@@ -125,7 +131,8 @@ static void update_page1_pressure_and_alarms_locked(void)
       last_pressure_hpa,
       tpms.page_16.ambient_pressure,
       ANT_TPMS_AMBIENT_DEFAULT,
-      SENSOR_CLAMP_PRESS_LOW_HPA);
+      SENSOR_CLAMP_PRESS_LOW_HPA,
+      pressure_offset_hpa);
 
   tpms.page_1.alarms = ant_tpms_evaluate_alarms(
       tpms.page_1.pressure,
@@ -291,6 +298,9 @@ void ant_sensor_data_handler_cb(const struct zbus_channel *chan)
   }
 
   last_pressure_hpa = msg->pressure_hpa;
+  last_temperature_c = msg->temperature_c;
+  last_filtered_voltage_mv = filtered_voltage_mv;
+  last_sensor_flags = msg->flags;
   has_pressure_reading = true;
   update_page1_pressure_and_alarms_locked();
 
@@ -348,8 +358,28 @@ static int profile_setup(void)
   load_immediate_value_init_default(ANT_TPMS_CONFIG_ALARM_HIGH_SETTINGS_KEY, (void*)&alarm_high, sizeof(alarm_high),
                                       (void*)&alarm_thres_init, sizeof(alarm_thres_init));
 
+  int16_t press_offset_init = 0;
+  int16_t press_offset = press_offset_init;
+  load_immediate_value_init_default(ANT_TPMS_CONFIG_PRESS_OFFSET_SETTINGS_KEY, (void*)&press_offset, sizeof(press_offset),
+                                      (void*)&press_offset_init, sizeof(press_offset_init));
+  if (press_offset < ANT_TPMS_PRESS_OFFSET_MIN_HPA || press_offset > ANT_TPMS_PRESS_OFFSET_MAX_HPA) {
+    LOG_WRN("stored %s (%d) out of range; using 0", ANT_TPMS_CONFIG_PRESS_OFFSET_SETTINGS_KEY, press_offset);
+    press_offset = 0;
+  }
+
+  uint8_t tx_pwr_init = ANT_TPMS_TX_POWER_DEFAULT;
+  uint8_t tx_pwr = tx_pwr_init;
+  load_immediate_value_init_default(ANT_TPMS_CONFIG_TX_POWER_SETTINGS_KEY, (void*)&tx_pwr, sizeof(tx_pwr),
+                                      (void*)&tx_pwr_init, sizeof(tx_pwr_init));
+  if (tx_pwr > ANT_TPMS_TX_POWER_MAX) {
+    LOG_WRN("stored %s (%u) out of range; using %u", ANT_TPMS_CONFIG_TX_POWER_SETTINGS_KEY, tx_pwr, ANT_TPMS_TX_POWER_DEFAULT);
+    tx_pwr = ANT_TPMS_TX_POWER_DEFAULT;
+  }
+
   k_spinlock_key_t key = k_spin_lock(&tpms.lock);
   sensor_volt_filter_reset(&volt_filter);
+  pressure_offset_hpa = press_offset;
+  tx_power_level = tx_pwr;
   tpms.page_1.role = role;
   tpms.page_16.role = role;
   tpms.page_16.alarm_low_pressure = alarm_low;
@@ -364,11 +394,11 @@ static int profile_setup(void)
   tpms.page_82.battery_id = 0xf;
   k_spin_unlock(&tpms.lock, key);
 
-  err = ant_channel_radio_tx_power_set(tpms.channel_number, RADIO_TX_POWER_LVL_4, 0);
+  err = ant_channel_radio_tx_power_set(tpms.channel_number, tx_pwr, 0);
   if (err != 0) {
-    LOG_WRN("ant_channel_radio_tx_power_set (+4 dBm) failed: %d", err);
+    LOG_WRN("ant_channel_radio_tx_power_set (lvl %u) failed: %d", tx_pwr, err);
   } else {
-    LOG_INF("ANT+ TX power set to +4 dBm");
+    LOG_INF("ANT+ TX power set to level %u", tx_pwr);
   }
 
   err = ant_tpms_sens_open(&tpms);
@@ -438,4 +468,182 @@ int stop_ant_device(void)
     LOG_WRN("ant_channel_close failed: %d", err);
   }
   return err;
+}
+
+ant_tpms_role_t ant_tpms_get_role(void)
+{
+  k_spinlock_key_t key = k_spin_lock(&tpms.lock);
+  ant_tpms_role_t role = tpms.page_16.role;
+  k_spin_unlock(&tpms.lock, key);
+  return role;
+}
+
+int ant_tpms_set_role(ant_tpms_role_t role)
+{
+  if (role > ANT_TPMS_ROLE_REAR) {
+    return -EINVAL;
+  }
+
+  int rc = settings_save_one(ANT_TPMS_CONFIG_ROLE_SETTINGS_KEY, &role, sizeof(role));
+  if (rc != 0) {
+    LOG_WRN("failed saving %s (rc %d)", ANT_TPMS_CONFIG_ROLE_SETTINGS_KEY, rc);
+    return rc;
+  }
+
+  k_spinlock_key_t key = k_spin_lock(&tpms.lock);
+  tpms.page_16.role = role;
+  tpms.page_1.role = role;
+  k_spin_unlock(&tpms.lock, key);
+
+  LOG_INF("BLE set %s: %u", ANT_TPMS_CONFIG_ROLE_SETTINGS_KEY, (unsigned int)role);
+  return 0;
+}
+
+uint16_t ant_tpms_get_alarm_low(void)
+{
+  k_spinlock_key_t key = k_spin_lock(&tpms.lock);
+  uint16_t val = tpms.page_16.alarm_low_pressure;
+  k_spin_unlock(&tpms.lock, key);
+  return val;
+}
+
+int ant_tpms_set_alarm_low(uint16_t alarm_low_hpa)
+{
+  k_spinlock_key_t key = k_spin_lock(&tpms.lock);
+  uint16_t alarm_high = tpms.page_16.alarm_high_pressure;
+  k_spin_unlock(&tpms.lock, key);
+
+  if (alarm_low_hpa != 0xFFFFu && alarm_high != 0xFFFFu && alarm_low_hpa > alarm_high) {
+    return -EINVAL;
+  }
+
+  int rc = settings_save_one(ANT_TPMS_CONFIG_ALARM_LOW_SETTINGS_KEY, &alarm_low_hpa, sizeof(alarm_low_hpa));
+  if (rc != 0) {
+    LOG_WRN("failed saving %s (rc %d)", ANT_TPMS_CONFIG_ALARM_LOW_SETTINGS_KEY, rc);
+    return rc;
+  }
+
+  key = k_spin_lock(&tpms.lock);
+  tpms.page_16.alarm_low_pressure = alarm_low_hpa;
+  update_page1_pressure_and_alarms_locked();
+  k_spin_unlock(&tpms.lock, key);
+
+  LOG_INF("BLE set %s: %u", ANT_TPMS_CONFIG_ALARM_LOW_SETTINGS_KEY, alarm_low_hpa);
+  return 0;
+}
+
+uint16_t ant_tpms_get_alarm_high(void)
+{
+  k_spinlock_key_t key = k_spin_lock(&tpms.lock);
+  uint16_t val = tpms.page_16.alarm_high_pressure;
+  k_spin_unlock(&tpms.lock, key);
+  return val;
+}
+
+int ant_tpms_set_alarm_high(uint16_t alarm_high_hpa)
+{
+  k_spinlock_key_t key = k_spin_lock(&tpms.lock);
+  uint16_t alarm_low = tpms.page_16.alarm_low_pressure;
+  k_spin_unlock(&tpms.lock, key);
+
+  if (alarm_high_hpa != 0xFFFFu && alarm_low != 0xFFFFu && alarm_low > alarm_high_hpa) {
+    return -EINVAL;
+  }
+
+  int rc = settings_save_one(ANT_TPMS_CONFIG_ALARM_HIGH_SETTINGS_KEY, &alarm_high_hpa, sizeof(alarm_high_hpa));
+  if (rc != 0) {
+    LOG_WRN("failed saving %s (rc %d)", ANT_TPMS_CONFIG_ALARM_HIGH_SETTINGS_KEY, rc);
+    return rc;
+  }
+
+  key = k_spin_lock(&tpms.lock);
+  tpms.page_16.alarm_high_pressure = alarm_high_hpa;
+  update_page1_pressure_and_alarms_locked();
+  k_spin_unlock(&tpms.lock, key);
+
+  LOG_INF("BLE set %s: %u", ANT_TPMS_CONFIG_ALARM_HIGH_SETTINGS_KEY, alarm_high_hpa);
+  return 0;
+}
+
+int16_t ant_tpms_get_pressure_offset(void)
+{
+  k_spinlock_key_t key = k_spin_lock(&tpms.lock);
+  int16_t val = pressure_offset_hpa;
+  k_spin_unlock(&tpms.lock, key);
+  return val;
+}
+
+int ant_tpms_set_pressure_offset(int16_t offset_hpa)
+{
+  if (offset_hpa < ANT_TPMS_PRESS_OFFSET_MIN_HPA || offset_hpa > ANT_TPMS_PRESS_OFFSET_MAX_HPA) {
+    return -EINVAL;
+  }
+
+  int rc = settings_save_one(ANT_TPMS_CONFIG_PRESS_OFFSET_SETTINGS_KEY, &offset_hpa, sizeof(offset_hpa));
+  if (rc != 0) {
+    LOG_WRN("failed saving %s (rc %d)", ANT_TPMS_CONFIG_PRESS_OFFSET_SETTINGS_KEY, rc);
+    return rc;
+  }
+
+  k_spinlock_key_t key = k_spin_lock(&tpms.lock);
+  pressure_offset_hpa = offset_hpa;
+  update_page1_pressure_and_alarms_locked();
+  k_spin_unlock(&tpms.lock, key);
+
+  LOG_INF("BLE set %s: %d", ANT_TPMS_CONFIG_PRESS_OFFSET_SETTINGS_KEY, offset_hpa);
+  return 0;
+}
+
+uint8_t ant_tpms_get_tx_power(void)
+{
+  k_spinlock_key_t key = k_spin_lock(&tpms.lock);
+  uint8_t val = tx_power_level;
+  k_spin_unlock(&tpms.lock, key);
+  return val;
+}
+
+int ant_tpms_set_tx_power(uint8_t level)
+{
+  if (level > ANT_TPMS_TX_POWER_MAX) {
+    return -EINVAL;
+  }
+
+  int rc = settings_save_one(ANT_TPMS_CONFIG_TX_POWER_SETTINGS_KEY, &level, sizeof(level));
+  if (rc != 0) {
+    LOG_WRN("failed saving %s (rc %d)", ANT_TPMS_CONFIG_TX_POWER_SETTINGS_KEY, rc);
+    return rc;
+  }
+
+  k_spinlock_key_t key = k_spin_lock(&tpms.lock);
+  tx_power_level = level;
+  k_spin_unlock(&tpms.lock, key);
+
+  if (atomic_get(&ant_started) != 0) {
+    int err = ant_channel_radio_tx_power_set(tpms.channel_number, level, 0);
+    if (err != 0) {
+      LOG_WRN("ant_channel_radio_tx_power_set (lvl %u) failed: %d", level, err);
+    }
+  }
+
+  LOG_INF("BLE set %s: %u", ANT_TPMS_CONFIG_TX_POWER_SETTINGS_KEY, level);
+  return 0;
+}
+
+void ant_tpms_get_diagnostics(struct ant_tpms_diagnostics_t *out)
+{
+  if (out == NULL) {
+    return;
+  }
+
+  uint32_t uptime_s = (uint32_t)retained_get_uptime_seconds();
+
+  k_spinlock_key_t key = k_spin_lock(&tpms.lock);
+  out->has_reading = has_pressure_reading;
+  out->raw_pressure_hpa = last_pressure_hpa;
+  out->comp_pressure_hpa = tpms.page_1.pressure;
+  out->temperature_c = last_temperature_c;
+  out->voltage_mv = last_filtered_voltage_mv;
+  out->flags = last_sensor_flags;
+  out->uptime_s = uptime_s;
+  k_spin_unlock(&tpms.lock, key);
 }

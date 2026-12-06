@@ -130,12 +130,14 @@ static inline uint16_t ant_tpms_compute_compensated_pressure(
     int16_t sensor_pressure_hpa,
     uint16_t ambient_pressure_hpa,
     uint16_t default_ambient_hpa,
-    int32_t clamp_low_hpa)
+    int32_t clamp_low_hpa,
+    int16_t cal_offset_hpa)
 {
     int32_t ambient = (ambient_pressure_hpa == 0xFFFFu)
                           ? (int32_t)default_ambient_hpa
                           : (int32_t)ambient_pressure_hpa;
-    int32_t compensated = (int32_t)default_ambient_hpa - ambient + (int32_t)sensor_pressure_hpa;
+    int32_t compensated = (int32_t)default_ambient_hpa - ambient +
+                          (int32_t)sensor_pressure_hpa + (int32_t)cal_offset_hpa;
 
     if (compensated <= clamp_low_hpa)
     {

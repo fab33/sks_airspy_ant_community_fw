@@ -141,18 +141,22 @@ static void test_battery_curve(void)
 
 static void test_pressure_compensation_and_alarms(void)
 {
-    /* Default ambient (0xFFFF) */
-    assert(ant_tpms_compute_compensated_pressure(5000, 0xFFFFu, 1013u, 75) == 5000u);
+    /* Default ambient (0xFFFF), zero calibration offset */
+    assert(ant_tpms_compute_compensated_pressure(5000, 0xFFFFu, 1013u, 75, 0) == 5000u);
     /* Clamp <= 75 hPa -> 0 */
-    assert(ant_tpms_compute_compensated_pressure(75, 0xFFFFu, 1013u, 75) == 0u);
-    assert(ant_tpms_compute_compensated_pressure(76, 0xFFFFu, 1013u, 75) == 76u);
+    assert(ant_tpms_compute_compensated_pressure(75, 0xFFFFu, 1013u, 75, 0) == 0u);
+    assert(ant_tpms_compute_compensated_pressure(76, 0xFFFFu, 1013u, 75, 0) == 76u);
     /* High altitude (ambient 900 hPa -> +113 hPa offset) */
-    assert(ant_tpms_compute_compensated_pressure(50, 900u, 1013u, 75) == 163u);
+    assert(ant_tpms_compute_compensated_pressure(50, 900u, 1013u, 75, 0) == 163u);
     /* High ambient pressure (ambient 1050 hPa -> -37 hPa offset) */
-    assert(ant_tpms_compute_compensated_pressure(100, 1050u, 1013u, 75) == 0u);
-    assert(ant_tpms_compute_compensated_pressure(5000, 1050u, 1013u, 75) == 4963u);
+    assert(ant_tpms_compute_compensated_pressure(100, 1050u, 1013u, 75, 0) == 0u);
+    assert(ant_tpms_compute_compensated_pressure(5000, 1050u, 1013u, 75, 0) == 4963u);
+    /* Per-sensor calibration offset (positive and negative) */
+    assert(ant_tpms_compute_compensated_pressure(5000, 0xFFFFu, 1013u, 75, 120) == 5120u);
+    assert(ant_tpms_compute_compensated_pressure(5000, 0xFFFFu, 1013u, 75, -120) == 4880u);
+    assert(ant_tpms_compute_compensated_pressure(100, 0xFFFFu, 1013u, 75, -50) == 0u);
     /* No int16_t overflow when ambient is large (0xFFFE) */
-    assert(ant_tpms_compute_compensated_pressure(5000, 0xFFFEu, 1013u, 75) == 0u);
+    assert(ant_tpms_compute_compensated_pressure(5000, 0xFFFEu, 1013u, 75, 0) == 0u);
 
     /* Alarms: both disabled */
     assert(ant_tpms_evaluate_alarms(3000u, 0xFFFFu, 0xFFFFu) == ANT_TPMS_ALARM_NONE);
