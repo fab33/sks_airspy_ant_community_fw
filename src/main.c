@@ -34,6 +34,7 @@ static struct gpio_callback wake_cb_data;
 
 #define POWEROFF_RETRY_DELAY_MS 1000
 #define SYS_POWEROFF_DELAY 500
+#define SPI_INACTIVITY_POWEROFF_MS 15000
 
 #define WDT_TIMEOUT_MS 30000U
 #define WDT_FEED_INTERVAL_MS 10000U
@@ -42,6 +43,7 @@ static const struct device *wdt_dev;
 static int wdt_channel_id = -1;
 
 static atomic_t dfu_in_progress = ATOMIC_INIT(0);
+static atomic_t wake_pin_seen_high = ATOMIC_INIT(0);
 
 static void poweroff(struct k_work *work);
 K_WORK_DELAYABLE_DEFINE(poweroff_work, poweroff);
@@ -109,6 +111,11 @@ static bool poweroff_is_blocked(void)
 	return false;
 }
 
+static bool is_int_wakeup_mode(void)
+{
+	return spim_is_int_active_high() && (atomic_get(&wake_pin_seen_high) == 0);
+}
+
 static void evaluate_wake_state(void)
 {
 	if (!gpio_is_ready_dt(&wake_signal)) {
@@ -116,15 +123,30 @@ static void evaluate_wake_state(void)
 	}
 
 	int val = gpio_pin_get_dt(&wake_signal);
-	if (val == 0) {
-		if (!poweroff_is_blocked()) {
-			LOG_INF("Will power off in %dms", SYS_POWEROFF_DELAY);
-			k_work_reschedule(&poweroff_work, K_MSEC(SYS_POWEROFF_DELAY));
-		} else {
-			LOG_DBG("Wake signal inactive, deferring poweroff while BLE/DFU is active");
-		}
-	} else {
+	if (val > 0) {
+		atomic_set(&wake_pin_seen_high, 1);
 		k_work_cancel_delayable(&poweroff_work);
+		return;
+	}
+
+	if (poweroff_is_blocked()) {
+		LOG_DBG("Wake signal inactive, deferring poweroff while BLE/DFU is active");
+		return;
+	}
+
+	if (is_int_wakeup_mode()) {
+		LOG_INF("INT-wakeup mode (2249): scheduling inactivity poweroff in %dms", SPI_INACTIVITY_POWEROFF_MS);
+		k_work_reschedule(&poweroff_work, K_MSEC(SPI_INACTIVITY_POWEROFF_MS));
+	} else {
+		LOG_INF("Will power off in %dms", SYS_POWEROFF_DELAY);
+		k_work_reschedule(&poweroff_work, K_MSEC(SYS_POWEROFF_DELAY));
+	}
+}
+
+static void on_spim_activity(void)
+{
+	if (is_int_wakeup_mode() && !poweroff_is_blocked()) {
+		k_work_reschedule(&poweroff_work, K_MSEC(SPI_INACTIVITY_POWEROFF_MS));
 	}
 }
 
@@ -140,10 +162,11 @@ static void wake_cb_handler(const struct device *dev, struct gpio_callback *cb, 
 	ARG_UNUSED(pins);
 
 	int val = gpio_pin_get_dt(&wake_signal);
-	if (val == 0) {
-		k_work_reschedule(&poweroff_work, K_MSEC(SYS_POWEROFF_DELAY));
-	} else {
+	if (val > 0) {
+		atomic_set(&wake_pin_seen_high, 1);
 		k_work_cancel_delayable(&poweroff_work);
+	} else if (!is_int_wakeup_mode()) {
+		k_work_reschedule(&poweroff_work, K_MSEC(SYS_POWEROFF_DELAY));
 	}
 }
 
@@ -226,15 +249,18 @@ static void poweroff(struct k_work *work)
 
 		k_work_cancel_delayable(&wdt_feed_work);
 
-		/* Cleanly shut down radios, flush pending settings, and disconnect SPI pins */
+		/* Cleanly shut down radios, flush pending settings, and suspend SPI pins.
+		 * In INT-wakeup mode (TL 2249), keep P0.22 armed LEVEL_HIGH for System OFF wake.
+		 */
+		bool keep_int_wake = is_int_wakeup_mode();
 		(void)stop_ant_device();
 		(void)stop_bluetooth_services();
-		spim_suspend();
+		spim_suspend(keep_int_wake);
 
 		/* Update the retained state */
 		retained_inc_off_count();
 
-		LOG_INF("Powering OFF NOW");
+		LOG_INF("Powering OFF NOW (int_wake=%d)", keep_int_wake ? 1 : 0);
 		sys_poweroff();
 
 		// infinite loop for emulated power off
@@ -340,6 +366,7 @@ int main(void)
 
 	///////////////////////////////////////////
 	LOG_INF("starting SPI sensor interface...");
+	spim_set_activity_cb(on_spim_activity);
 	ret = spim_init();
 	if (ret != 0)
 	{
