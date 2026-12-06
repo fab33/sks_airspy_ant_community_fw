@@ -6,6 +6,37 @@
 
 ## [Unreleased]
 
+## [1.4.0] 2026-12-06
+### Added
+- Expanded BLE GATT configuration service (`2079cd72-...`) with `BT_GATT_CUD` user descriptions:
+  - `DEVID` (`READ | WRITE | WRITE_WITHOUT_RESP`) with ATT error validation
+  - `Role` (`0=None`, `1=Front`, `2=Rear`)
+  - Separate `Alarm Low` and `Alarm High` (`uint16` LE hPa, `0xFFFF` = disabled)
+  - Per-sensor `Pressure Offset` (`int16` LE hPa, `-500..+500`) persisted in NVS
+  - Configurable `ANT+ TX Power` (`0..4`, default `4` = `+4 dBm`) persisted in NVS
+  - Read-only UTF-8 `Diagnostics` (raw & compensated pressure, temperature, smoothed voltage, FXTH87 flags, FW version, uptime)
+- Hardware watchdog (`30 s` timeout, paused in sleep and SWD debug)
+- Dedicated workqueue for bit-bang SPI reception (`spim_work_q`)
+- 8-sample moving average filter on battery voltage (`voltage_mv`)
+- Local pure-C host unit tests (`tests/unit`)
+
+### Changed
+- Replaced 1 Hz `wake_pin` polling with GPIOTE PORT edge interrupt (`sense-edge-mask`) + 500 ms debounce
+- Disconnected SPI pins (`CLK`, `MISO`, `/INT`) prior to `sys_poweroff()` to prevent leakage
+- Disabled unused `CONFIG_BT_SMP` and `CONFIG_LOG_BACKEND_BLE` (~13 KB Flash and ~1.5 KB RAM freed)
+- Default ANT+ TX power increased to `+4 dBm`
+- Spaced ANT+ Common Pages 80/81/82 to 1 rotating page every 65 messages
+- Enabled `CONFIG_RESET_ON_FATAL_ERROR=y`
+
+### Fixed
+- Rejected all-`0x00` and all-`0xFF` FXTH87 SPI frames and out-of-range temperature/voltage/pressure readings
+- Replaced float/unaligned SPI pressure decoding with rounded big-endian integer math and `int32_t` ambient compensation
+- Fixed `SENSOR_FLAG_UNDERVOLTAGE` macro and integrated it into ANT+ Page 82 battery status
+- Blocked `poweroff()` while BLE advertising/connection or MCUmgr DFU is active, and cleanly closed ANT/BLE before `sys_poweroff()`
+- Deferred NVS writes out of ANT+ Page 16 callback via `k_work`, persisted Page 16 reset, evaluated low/high alarms independently, and immediately refreshed Page 1 on config updates
+- Fixed Page 70 / `message_counter` overshoot, Page 16 enum bitfield portability, Page 81 SW version encoding (`MAJOR*10+MINOR` / `PATCHLEVEL`), and concurrent access to `tpms` and `retained`
+- Defensive fixes in `spi.c`, `settings.c`, `bluetooth.c`, `common.c`, `main.c`, and `ant_tpms.c`
+
 ## [1.3.3] 2026-05-16
 ### Added
 - Data page 1
