@@ -24,7 +24,7 @@
 ### Changed
 - Replaced 1 Hz `wake_pin` polling with GPIOTE PORT edge interrupt (`sense-edge-mask`) + 500 ms debounce
 - Disconnected SPI pins (`CLK`, `MISO`, `/INT`) prior to `sys_poweroff()` to prevent leakage
-- Disabled unused `CONFIG_BT_SMP` and `CONFIG_LOG_BACKEND_BLE` (~13 KB Flash and ~1.5 KB RAM freed)
+- Disabled unused `CONFIG_BT_SMP`, `CONFIG_LOG_BACKEND_BLE`, and production `SEGGER RTT` logging (moved to optional `debug.conf` overlay)
 - Default ANT+ TX power increased to `+4 dBm`
 - Spaced ANT+ Common Pages 80/81/82 to 1 rotating page every 65 messages
 - Enabled `CONFIG_RESET_ON_FATAL_ERROR=y`
