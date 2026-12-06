@@ -15,7 +15,7 @@
   - Per-sensor `Pressure Offset` (`int16` LE hPa, `-500..+500`) persisted in NVS
   - Configurable `ANT+ TX Power` (`0..4`, default `4` = `+4 dBm`) persisted in NVS
   - Read-only UTF-8 `Diagnostics` (raw & compensated pressure, temperature, smoothed voltage, FXTH87 flags, FW version, uptime)
-- Hardware watchdog (`30 s` timeout, paused in sleep and SWD debug)
+- Hardware watchdog (`60 s` timeout, paused in sleep and SWD debug)
 - Universal SV + TL `2249` FXTH87 support: automatic `INT` (`P0.22`) polarity detection (active-LOW / active-HIGH) and `INT`-based inactivity sleep/wakeup when `WAKE` (`P0.25`) is unused
 - Dedicated workqueue for bit-bang SPI reception (`spim_work_q`)
 - 8-sample moving average filter on battery voltage (`voltage_mv`)

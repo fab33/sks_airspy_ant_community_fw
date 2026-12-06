@@ -36,8 +36,8 @@ static struct gpio_callback wake_cb_data;
 #define SYS_POWEROFF_DELAY 500
 #define SPI_INACTIVITY_POWEROFF_MS 15000
 
-#define WDT_TIMEOUT_MS 30000U
-#define WDT_FEED_INTERVAL_MS 10000U
+#define WDT_TIMEOUT_MS 60000U
+#define WDT_FEED_INTERVAL_MS 25000U
 
 static const struct device *wdt_dev;
 static int wdt_channel_id = -1;

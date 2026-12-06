@@ -40,7 +40,6 @@ static const struct spi_config spim_cfg = {
 					// SPI_TRANSFER_MSB |
 					SPI_OP_MODE_MASTER,
 	.slave = 0,
-	.cs = {0}
 };
 #define SPIM_INT_TRANSFER_DELAY_MS 0
 
@@ -225,7 +224,9 @@ static void spim_receive(struct k_work *work)
 	struct sensor_readings_t sensor_data;
 
 	static uint8_t rx_buffer[SENSOR_BUFFER_SIZE];
+#if IS_ENABLED(CONFIG_LOG)
 	uint8_t raw_rx[SENSOR_BUFFER_SIZE];
+#endif
 	struct spi_buf rx_buf = {.buf = rx_buffer, .len = sizeof(rx_buffer),};
 	const struct spi_buf_set rx = {.buffers = &rx_buf, .count = 1};
 
@@ -236,19 +237,25 @@ static void spim_receive(struct k_work *work)
 	}
 	else
 	{
+#if IS_ENABLED(CONFIG_LOG)
 		memcpy(raw_rx, rx_buffer, sizeof(raw_rx));
+#endif
 		err = decode_sensor_buffer(rx_buffer, &sensor_data);
 
 		if (err == SENSOR_ERROR_CHK)
 		{
 			LOG_WRN("SPI sensor data checksum error! buff: %x; decoder: %x", rx_buffer[5], sensor_data.checksum);
+#if IS_ENABLED(CONFIG_LOG)
 			LOG_HEXDUMP_WRN(raw_rx, sizeof(raw_rx), "SPI raw (chk err):");
+#endif
 			return;
 		}
 		else if (err != EXIT_SUCCESS)
 		{
 			LOG_WRN("SPI sensor data rejected (err %d)", err);
+#if IS_ENABLED(CONFIG_LOG)
 			LOG_HEXDUMP_WRN(raw_rx, sizeof(raw_rx), "SPI raw (rejected):");
+#endif
 
 			if (err == SENSOR_ERROR_FRAME && valid_frame_count == 0U)
 			{

@@ -204,7 +204,7 @@ static void ant_tpms_config_handler(ant_tpms_profile_t *p_profile, ant_tpms_page
   // configure role
   if ( p_page16->command & ANT_TPMS_CONFIG_SET_ROLE)
   {
-    if (tpms.page_16.role != p_page16->role)
+    if (p_page16->role <= ANT_TPMS_ROLE_REAR && tpms.page_16.role != p_page16->role)
     {
       tpms.page_16.role = p_page16->role;
       pending_config_save.role = tpms.page_16.role;
@@ -344,35 +344,31 @@ static int profile_setup(void)
     return err;
   }
 
-  ant_tpms_role_t role_init = ANT_TPMS_ROLE_NONE;
-  ant_tpms_role_t role = role_init;
-  load_immediate_value_init_default(ANT_TPMS_CONFIG_ROLE_SETTINGS_KEY, &role, sizeof(role),
-                                      &role_init, sizeof(role_init));
+  ant_tpms_role_t role = ANT_TPMS_ROLE_NONE;
+  if (load_immediate_value(ANT_TPMS_CONFIG_ROLE_SETTINGS_KEY, &role, sizeof(role)) != 0 ||
+      role > ANT_TPMS_ROLE_REAR) {
+    role = ANT_TPMS_ROLE_NONE;
+  }
 
-  uint16_t alarm_thres_init = 0xffff;
-  uint16_t alarm_low = alarm_thres_init;
-  load_immediate_value_init_default(ANT_TPMS_CONFIG_ALARM_LOW_SETTINGS_KEY, (void*)&alarm_low, sizeof(alarm_low),
-                                      (void*)&alarm_thres_init, sizeof(alarm_thres_init));
+  uint16_t alarm_low = 0xFFFFu;
+  if (load_immediate_value(ANT_TPMS_CONFIG_ALARM_LOW_SETTINGS_KEY, &alarm_low, sizeof(alarm_low)) != 0) {
+    alarm_low = 0xFFFFu;
+  }
 
-  uint16_t alarm_high = alarm_thres_init;
-  load_immediate_value_init_default(ANT_TPMS_CONFIG_ALARM_HIGH_SETTINGS_KEY, (void*)&alarm_high, sizeof(alarm_high),
-                                      (void*)&alarm_thres_init, sizeof(alarm_thres_init));
+  uint16_t alarm_high = 0xFFFFu;
+  if (load_immediate_value(ANT_TPMS_CONFIG_ALARM_HIGH_SETTINGS_KEY, &alarm_high, sizeof(alarm_high)) != 0) {
+    alarm_high = 0xFFFFu;
+  }
 
-  int16_t press_offset_init = 0;
-  int16_t press_offset = press_offset_init;
-  load_immediate_value_init_default(ANT_TPMS_CONFIG_PRESS_OFFSET_SETTINGS_KEY, (void*)&press_offset, sizeof(press_offset),
-                                      (void*)&press_offset_init, sizeof(press_offset_init));
-  if (press_offset < ANT_TPMS_PRESS_OFFSET_MIN_HPA || press_offset > ANT_TPMS_PRESS_OFFSET_MAX_HPA) {
-    LOG_WRN("stored %s (%d) out of range; using 0", ANT_TPMS_CONFIG_PRESS_OFFSET_SETTINGS_KEY, press_offset);
+  int16_t press_offset = 0;
+  if (load_immediate_value(ANT_TPMS_CONFIG_PRESS_OFFSET_SETTINGS_KEY, &press_offset, sizeof(press_offset)) != 0 ||
+      press_offset < ANT_TPMS_PRESS_OFFSET_MIN_HPA || press_offset > ANT_TPMS_PRESS_OFFSET_MAX_HPA) {
     press_offset = 0;
   }
 
-  uint8_t tx_pwr_init = ANT_TPMS_TX_POWER_DEFAULT;
-  uint8_t tx_pwr = tx_pwr_init;
-  load_immediate_value_init_default(ANT_TPMS_CONFIG_TX_POWER_SETTINGS_KEY, (void*)&tx_pwr, sizeof(tx_pwr),
-                                      (void*)&tx_pwr_init, sizeof(tx_pwr_init));
-  if (tx_pwr > ANT_TPMS_TX_POWER_MAX) {
-    LOG_WRN("stored %s (%u) out of range; using %u", ANT_TPMS_CONFIG_TX_POWER_SETTINGS_KEY, tx_pwr, ANT_TPMS_TX_POWER_DEFAULT);
+  uint8_t tx_pwr = ANT_TPMS_TX_POWER_DEFAULT;
+  if (load_immediate_value(ANT_TPMS_CONFIG_TX_POWER_SETTINGS_KEY, &tx_pwr, sizeof(tx_pwr)) != 0 ||
+      tx_pwr > ANT_TPMS_TX_POWER_MAX) {
     tx_pwr = ANT_TPMS_TX_POWER_DEFAULT;
   }
 
@@ -484,13 +480,21 @@ int ant_tpms_set_role(ant_tpms_role_t role)
     return -EINVAL;
   }
 
+  k_spinlock_key_t key = k_spin_lock(&tpms.lock);
+  bool unchanged = (tpms.page_16.role == role) && !pending_config_save.save_role;
+  k_spin_unlock(&tpms.lock, key);
+  if (unchanged) {
+    return 0;
+  }
+
   int rc = settings_save_one(ANT_TPMS_CONFIG_ROLE_SETTINGS_KEY, &role, sizeof(role));
   if (rc != 0) {
     LOG_WRN("failed saving %s (rc %d)", ANT_TPMS_CONFIG_ROLE_SETTINGS_KEY, rc);
     return rc;
   }
 
-  k_spinlock_key_t key = k_spin_lock(&tpms.lock);
+  key = k_spin_lock(&tpms.lock);
+  pending_config_save.save_role = false;
   tpms.page_16.role = role;
   tpms.page_1.role = role;
   k_spin_unlock(&tpms.lock, key);
@@ -511,10 +515,14 @@ int ant_tpms_set_alarm_low(uint16_t alarm_low_hpa)
 {
   k_spinlock_key_t key = k_spin_lock(&tpms.lock);
   uint16_t alarm_high = tpms.page_16.alarm_high_pressure;
+  bool unchanged = (tpms.page_16.alarm_low_pressure == alarm_low_hpa) && !pending_config_save.save_alarm_low;
   k_spin_unlock(&tpms.lock, key);
 
   if (alarm_low_hpa != 0xFFFFu && alarm_high != 0xFFFFu && alarm_low_hpa > alarm_high) {
     return -EINVAL;
+  }
+  if (unchanged) {
+    return 0;
   }
 
   int rc = settings_save_one(ANT_TPMS_CONFIG_ALARM_LOW_SETTINGS_KEY, &alarm_low_hpa, sizeof(alarm_low_hpa));
@@ -524,6 +532,7 @@ int ant_tpms_set_alarm_low(uint16_t alarm_low_hpa)
   }
 
   key = k_spin_lock(&tpms.lock);
+  pending_config_save.save_alarm_low = false;
   tpms.page_16.alarm_low_pressure = alarm_low_hpa;
   update_page1_pressure_and_alarms_locked();
   k_spin_unlock(&tpms.lock, key);
@@ -544,10 +553,14 @@ int ant_tpms_set_alarm_high(uint16_t alarm_high_hpa)
 {
   k_spinlock_key_t key = k_spin_lock(&tpms.lock);
   uint16_t alarm_low = tpms.page_16.alarm_low_pressure;
+  bool unchanged = (tpms.page_16.alarm_high_pressure == alarm_high_hpa) && !pending_config_save.save_alarm_high;
   k_spin_unlock(&tpms.lock, key);
 
   if (alarm_high_hpa != 0xFFFFu && alarm_low != 0xFFFFu && alarm_low > alarm_high_hpa) {
     return -EINVAL;
+  }
+  if (unchanged) {
+    return 0;
   }
 
   int rc = settings_save_one(ANT_TPMS_CONFIG_ALARM_HIGH_SETTINGS_KEY, &alarm_high_hpa, sizeof(alarm_high_hpa));
@@ -557,6 +570,7 @@ int ant_tpms_set_alarm_high(uint16_t alarm_high_hpa)
   }
 
   key = k_spin_lock(&tpms.lock);
+  pending_config_save.save_alarm_high = false;
   tpms.page_16.alarm_high_pressure = alarm_high_hpa;
   update_page1_pressure_and_alarms_locked();
   k_spin_unlock(&tpms.lock, key);
@@ -579,13 +593,20 @@ int ant_tpms_set_pressure_offset(int16_t offset_hpa)
     return -EINVAL;
   }
 
+  k_spinlock_key_t key = k_spin_lock(&tpms.lock);
+  bool unchanged = (pressure_offset_hpa == offset_hpa);
+  k_spin_unlock(&tpms.lock, key);
+  if (unchanged) {
+    return 0;
+  }
+
   int rc = settings_save_one(ANT_TPMS_CONFIG_PRESS_OFFSET_SETTINGS_KEY, &offset_hpa, sizeof(offset_hpa));
   if (rc != 0) {
     LOG_WRN("failed saving %s (rc %d)", ANT_TPMS_CONFIG_PRESS_OFFSET_SETTINGS_KEY, rc);
     return rc;
   }
 
-  k_spinlock_key_t key = k_spin_lock(&tpms.lock);
+  key = k_spin_lock(&tpms.lock);
   pressure_offset_hpa = offset_hpa;
   update_page1_pressure_and_alarms_locked();
   k_spin_unlock(&tpms.lock, key);
@@ -608,13 +629,20 @@ int ant_tpms_set_tx_power(uint8_t level)
     return -EINVAL;
   }
 
+  k_spinlock_key_t key = k_spin_lock(&tpms.lock);
+  bool unchanged = (tx_power_level == level);
+  k_spin_unlock(&tpms.lock, key);
+  if (unchanged) {
+    return 0;
+  }
+
   int rc = settings_save_one(ANT_TPMS_CONFIG_TX_POWER_SETTINGS_KEY, &level, sizeof(level));
   if (rc != 0) {
     LOG_WRN("failed saving %s (rc %d)", ANT_TPMS_CONFIG_TX_POWER_SETTINGS_KEY, rc);
     return rc;
   }
 
-  k_spinlock_key_t key = k_spin_lock(&tpms.lock);
+  key = k_spin_lock(&tpms.lock);
   tx_power_level = level;
   k_spin_unlock(&tpms.lock, key);
 
