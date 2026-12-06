@@ -129,3 +129,44 @@ uint8_t battery_level_percent(const int16_t voltage_mv)
         return 0;
     }
 }
+
+void sensor_volt_filter_reset(struct sensor_volt_filter_t *filter)
+{
+    if (filter == NULL)
+    {
+        return;
+    }
+
+    for (uint8_t i = 0; i < SENSOR_VOLT_AVG_WINDOW; i++)
+    {
+        filter->samples[i] = 0;
+    }
+    filter->index = 0;
+    filter->count = 0;
+    filter->sum = 0;
+}
+
+int16_t sensor_volt_filter_update(struct sensor_volt_filter_t *filter, int16_t voltage_mv)
+{
+    if (filter == NULL)
+    {
+        return voltage_mv;
+    }
+
+    if (filter->count < SENSOR_VOLT_AVG_WINDOW)
+    {
+        filter->samples[filter->index] = voltage_mv;
+        filter->sum += (int32_t)voltage_mv;
+        filter->count++;
+    }
+    else
+    {
+        filter->sum -= (int32_t)filter->samples[filter->index];
+        filter->samples[filter->index] = voltage_mv;
+        filter->sum += (int32_t)voltage_mv;
+    }
+
+    filter->index = (uint8_t)((filter->index + 1U) % SENSOR_VOLT_AVG_WINDOW);
+
+    return (int16_t)((filter->sum + (int32_t)(filter->count / 2U)) / (int32_t)filter->count);
+}

@@ -48,7 +48,18 @@ struct __attribute__((__packed__)) sensor_readings_t {
 #define SENSOR_ERROR_FRAME 2
 #define SENSOR_ERROR_RANGE 3
 
+#define SENSOR_VOLT_AVG_WINDOW 8
+
+struct sensor_volt_filter_t {
+    int16_t samples[SENSOR_VOLT_AVG_WINDOW];
+    uint8_t index;
+    uint8_t count;
+    int32_t sum;
+};
+
 int decode_sensor_buffer(uint8_t* buffer, struct sensor_readings_t* sensor_readings);
 uint8_t battery_level_percent(const int16_t voltage_mv);
+void sensor_volt_filter_reset(struct sensor_volt_filter_t *filter);
+int16_t sensor_volt_filter_update(struct sensor_volt_filter_t *filter, int16_t voltage_mv);
 
 #endif // INCLUDE_DECODER_H__

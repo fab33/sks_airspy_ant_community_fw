@@ -44,6 +44,7 @@
 
 &gpio0 {
 	status = "okay";
+	sense-edge-mask = <((1 << 22) | (1 << 25))>;
 };
 
 // Include flash partition table.

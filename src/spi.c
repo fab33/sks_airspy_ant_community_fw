@@ -25,8 +25,10 @@ LOG_MODULE_REGISTER(spim, LOG_LEVEL_INF);
 #define SPI_MASTER_DT_LABEL spi_master
 #define SPI_MASTER_NODE DT_NODELABEL(SPI_MASTER_DT_LABEL)
 
-// SPI slave 
+// SPI slave
 const struct device *spim_dev;
+static const struct gpio_dt_spec clk_gpio = GPIO_DT_SPEC_GET(SPI_MASTER_NODE, clk_gpios);
+static const struct gpio_dt_spec miso_gpio = GPIO_DT_SPEC_GET(SPI_MASTER_NODE, miso_gpios);
 static const struct gpio_dt_spec int_gpio = GPIO_DT_SPEC_GET(SPI_MASTER_NODE, cs_gpios);
 
 static const struct spi_config spim_cfg = {
@@ -36,10 +38,15 @@ static const struct spi_config spim_cfg = {
 					// SPI_TRANSFER_MSB |
 					SPI_OP_MODE_MASTER,
 	.slave = 0,
-	.cs = NULL
+	.cs = {0}
 };
 #define SPIM_INT_TRANSFER_DELAY_MS 0
 
+#define SPIM_WQ_STACK_SIZE 1024
+#define SPIM_WQ_PRIORITY (CONFIG_SYSTEM_WORKQUEUE_PRIORITY + 1)
+K_THREAD_STACK_DEFINE(spim_wq_stack, SPIM_WQ_STACK_SIZE);
+static struct k_work_q spim_work_q;
+static bool spim_wq_started;
 
 static void spim_receive(struct k_work *work);
 K_WORK_DELAYABLE_DEFINE(spim_receive_work, spim_receive);
@@ -49,8 +56,8 @@ void int_cb_handler(const struct device *dev, struct gpio_callback *cb,
 						  uint32_t pins)
 {
 	LOG_DBG("interrupt signal received from slave; scheduling SPI receive");
-	
-	k_work_schedule(&spim_receive_work, K_MSEC(SPIM_INT_TRANSFER_DELAY_MS));
+
+	k_work_schedule_for_queue(&spim_work_q, &spim_receive_work, K_MSEC(SPIM_INT_TRANSFER_DELAY_MS));
 }
 
 int spim_init(void)
@@ -94,6 +101,15 @@ int spim_init(void)
 		return EXIT_FAILURE;
 	}
 
+	if (!spim_wq_started)
+	{
+		k_work_queue_init(&spim_work_q);
+		k_work_queue_start(&spim_work_q, spim_wq_stack,
+				   K_THREAD_STACK_SIZEOF(spim_wq_stack),
+				   SPIM_WQ_PRIORITY, NULL);
+		spim_wq_started = true;
+	}
+
 	gpio_init_callback(&int_cb_data, int_cb_handler, BIT(int_gpio.pin));
 
 	ret = gpio_add_callback(int_gpio.port, &int_cb_data);
@@ -109,10 +125,35 @@ int spim_init(void)
 	if (gpio_pin_get_dt(&int_gpio) > 0)
 	{
 		LOG_DBG("SPI /INT already active at init; scheduling receive");
-		k_work_schedule(&spim_receive_work, K_MSEC(SPIM_INT_TRANSFER_DELAY_MS));
+		k_work_schedule_for_queue(&spim_work_q, &spim_receive_work, K_MSEC(SPIM_INT_TRANSFER_DELAY_MS));
 	}
 
 	return EXIT_SUCCESS;
+}
+
+void spim_suspend(void)
+{
+	if (gpio_is_ready_dt(&int_gpio))
+	{
+		(void)gpio_pin_interrupt_configure_dt(&int_gpio, GPIO_INT_DISABLE);
+		(void)gpio_remove_callback(int_gpio.port, &int_cb_data);
+	}
+
+	struct k_work_sync sync;
+	(void)k_work_cancel_delayable_sync(&spim_receive_work, &sync);
+
+	if (gpio_is_ready_dt(&clk_gpio))
+	{
+		(void)gpio_pin_configure_dt(&clk_gpio, GPIO_DISCONNECTED);
+	}
+	if (gpio_is_ready_dt(&miso_gpio))
+	{
+		(void)gpio_pin_configure_dt(&miso_gpio, GPIO_DISCONNECTED);
+	}
+	if (gpio_is_ready_dt(&int_gpio))
+	{
+		(void)gpio_pin_configure_dt(&int_gpio, GPIO_DISCONNECTED);
+	}
 }
 
 static void spim_receive(struct k_work *work)

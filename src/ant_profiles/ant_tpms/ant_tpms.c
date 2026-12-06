@@ -20,14 +20,19 @@
 #define ANT_INIT_H__
 #include <ant_profiles/common/ant_request_controller.h>
 #include <zephyr/logging/log.h>
+#include <zephyr/sys/util.h>
 // TODO(bitmeal): use kconfig option
 LOG_MODULE_REGISTER(ant_tpms, LOG_LEVEL_WRN);
 // LOG_MODULE_REGISTER(ant_tpms, CONFIG_ANT_TPMS_LOG_LEVEL);
 
 
-#define COMMON_PAGE_80_INTERVAL    119 // Minimum: Interleave every 121 messages
-#define COMMON_PAGE_81_INTERVAL    120 // Minimum: Interleave every 121 messages
-#define COMMON_PAGE_82_INTERVAL    121 // Minimum: Interleave every 121 messages
+#define COMMON_PAGE_INTERVAL       64u /* 64 data pages + 1 common page = every 65th message */
+
+static const ant_tpms_page_t common_pages[] = {
+    ANT_TPMS_PAGE_80,
+    ANT_TPMS_PAGE_81,
+    ANT_TPMS_PAGE_82,
+};
 
 ant_request_controller_t request_controller;
 
@@ -96,7 +101,8 @@ int ant_tpms_sens_init(ant_tpms_profile_t           * p_profile,
     p_profile->_cb.p_sens_cb = p_sens_config->p_cb;
 
     p_profile->_cb.p_sens_cb->config_handler   = p_sens_config->config_handler;
-    p_profile->_cb.p_sens_cb->message_counter = 0;
+    p_profile->_cb.p_sens_cb->message_counter  = 0;
+    p_profile->_cb.p_sens_cb->common_page_idx  = 0;
 
     return ant_tpms_init(p_profile, p_channel_config);
 }
@@ -132,20 +138,11 @@ static ant_tpms_page_t next_page_number_get(ant_tpms_profile_t * p_profile)
         }
     }
 
-    // page 16 only transmitted on request
-    if (p_tpms_cb->message_counter == COMMON_PAGE_80_INTERVAL)
+    // page 16 only transmitted on request; rotate common pages 80 -> 81 -> 82 every 65 messages
+    if (p_tpms_cb->message_counter >= COMMON_PAGE_INTERVAL)
     {
-        page_number = ANT_TPMS_PAGE_80;
-        p_tpms_cb->message_counter++;
-    }
-    else if (p_tpms_cb->message_counter == COMMON_PAGE_81_INTERVAL)
-    {
-        page_number = ANT_TPMS_PAGE_81;
-        p_tpms_cb->message_counter++;
-    }
-    else if (p_tpms_cb->message_counter >= COMMON_PAGE_82_INTERVAL)
-    {
-        page_number = ANT_TPMS_PAGE_82;
+        page_number = common_pages[p_tpms_cb->common_page_idx % ARRAY_SIZE(common_pages)];
+        p_tpms_cb->common_page_idx = (uint8_t)((p_tpms_cb->common_page_idx + 1u) % ARRAY_SIZE(common_pages));
         p_tpms_cb->message_counter = 0;
     }
     else

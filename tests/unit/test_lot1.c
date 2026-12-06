@@ -268,17 +268,46 @@ static void test_ant_page82_encode_decode(void)
     assert(get_ant_common_page_82_battery_status_string((ANT_COMMON_page82_BATTERY_STATE)99) != NULL);
 }
 
+static void test_voltage_moving_average_filter(void)
+{
+    struct sensor_volt_filter_t f;
+    sensor_volt_filter_reset(&f);
+
+    /* NULL safety */
+    assert(sensor_volt_filter_update(NULL, 3000) == 3000);
+
+    /* First sample returns exact reading */
+    assert(sensor_volt_filter_update(&f, 3000) == 3000);
+    /* Ramp up to full 8-sample window */
+    for (int i = 0; i < 6; i++) {
+        assert(sensor_volt_filter_update(&f, 3000) == 3000);
+    }
+    /* Single cold-weather dip to 2600 mV -> (7*3000 + 2600) / 8 = 2950 mV */
+    assert(sensor_volt_filter_update(&f, 2600) == 2950);
+
+    /* Window slides: after 8 consecutive readings of 2800 mV, settles to 2800 mV */
+    for (int i = 0; i < 8; i++) {
+        (void)sensor_volt_filter_update(&f, 2800);
+    }
+    assert(sensor_volt_filter_update(&f, 2800) == 2800);
+
+    /* Reset clears history */
+    sensor_volt_filter_reset(&f);
+    assert(sensor_volt_filter_update(&f, 3320) == 3320);
+}
+
 int main(void)
 {
     test_sensor_decode_invalid_frames();
     test_sensor_decode_valid_and_rounding();
     test_sensor_decode_plausibility_bounds();
     test_battery_curve();
+    test_voltage_moving_average_filter();
     test_pressure_compensation_and_alarms();
     test_ant_page1_encode_decode();
     test_ant_page16_encode_decode();
     test_ant_page82_encode_decode();
 
-    printf("ALL LOT 1 UNIT TESTS PASSED!\n");
+    printf("ALL UNIT TESTS PASSED!\n");
     return 0;
 }

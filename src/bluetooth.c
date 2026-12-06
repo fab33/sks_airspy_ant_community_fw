@@ -14,7 +14,9 @@
 
 #include <zephyr/mgmt/mcumgr/transport/smp_bt.h>
 
+#if IS_ENABLED(CONFIG_LOG_BACKEND_BLE)
 #include <zephyr/logging/log_backend_ble.h>
+#endif
 
 #include "bluetooth.h"
 #include "common.h"
@@ -34,6 +36,20 @@ static atomic_t bt_connected = ATOMIC_INIT(0);
 static atomic_t bt_adv_running = ATOMIC_INIT(0);
 static atomic_t bt_smp_registered = ATOMIC_INIT(1);
 static atomic_t bt_enabled = ATOMIC_INIT(0);
+static bt_shutdown_cb_t bt_shutdown_cb;
+
+static void notify_bt_shutdown(void)
+{
+	bt_shutdown_cb_t cb = bt_shutdown_cb;
+	if (cb != NULL) {
+		cb();
+	}
+}
+
+void bluetooth_set_shutdown_cb(bt_shutdown_cb_t cb)
+{
+	bt_shutdown_cb = cb;
+}
 
 static int shutdown_bluetooth(void);
 
@@ -144,6 +160,7 @@ static struct bt_data scan_data[] = {
 };
 
 
+#if IS_ENABLED(CONFIG_BT_SMP)
 static void auth_cancel(struct bt_conn *conn)
 {
 	char addr[BT_ADDR_LE_STR_LEN];
@@ -156,6 +173,7 @@ static void auth_cancel(struct bt_conn *conn)
 static struct bt_conn_auth_cb auth_cb_display = {
 	.cancel = auth_cancel,
 };
+#endif
 
 static void advertise(struct k_work *work)
 {
@@ -218,6 +236,7 @@ static void disable_bt(struct k_work *work)
 	else
 	{
 		LOG_INF("Bluetooth shutdown OK");
+		notify_bt_shutdown();
 	}
 }
 
@@ -226,11 +245,14 @@ static void bt_ready(int err)
 	if (err != 0) {
 		LOG_ERR("Bluetooth failed to initialise: %d", err);
 		atomic_set(&bt_active, 0);
+		notify_bt_shutdown();
 		return;
 	}
 
 	atomic_set(&bt_enabled, 1);
+#if IS_ENABLED(CONFIG_BT_SMP)
 	bt_conn_auth_cb_register(&auth_cb_display);
+#endif
 
 	// construct dynamic device name
 	uint16_t device_id;
@@ -256,7 +278,7 @@ static void bt_ready(int err)
 	k_work_schedule(&disable_bt_work, K_MSEC(BT_DISABLE_DELAY));
 }
 
-#if CONFIG_LOG_BACKEND_BLE
+#if IS_ENABLED(CONFIG_LOG_BACKEND_BLE)
 void logging_backend_ble_hook(bool status, void *ctx)
 {
 	ARG_UNUSED(ctx);
@@ -278,7 +300,7 @@ void start_bluetooth_services(void)
 {
 	int rc;
 
-#if CONFIG_LOG_BACKEND_BLE
+#if IS_ENABLED(CONFIG_LOG_BACKEND_BLE)
 	logger_backend_ble_set_hook(logging_backend_ble_hook, NULL);
 #endif
 
@@ -288,6 +310,7 @@ void start_bluetooth_services(void)
 	if (rc != 0) {
 		atomic_set(&bt_active, 0);
 		LOG_ERR("Bluetooth enable failed: %d", rc);
+		notify_bt_shutdown();
 	}
 }
 

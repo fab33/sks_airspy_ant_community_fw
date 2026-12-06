@@ -34,6 +34,7 @@ typedef struct
 {
     ant_tpms_config_handler_t   config_handler;
     uint8_t                     message_counter;
+    uint8_t                     common_page_idx;
 } ant_tpms_sens_cb_t;
 
 /** @brief Tire Pressure Display control block. */

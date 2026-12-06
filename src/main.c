@@ -10,6 +10,7 @@
 #include <zephyr/device.h>
 #include <zephyr/devicetree.h>
 #include <zephyr/drivers/gpio.h>
+#include <zephyr/drivers/watchdog.h>
 
 #include <zephyr/pm/device.h>
 #include <zephyr/sys/poweroff.h>
@@ -29,17 +30,70 @@ LOG_MODULE_REGISTER(main, LOG_LEVEL_INF);
 
 
 static const struct gpio_dt_spec wake_signal = GPIO_DT_SPEC_GET(DT_ALIAS(wake_pin), gpios);
+static struct gpio_callback wake_cb_data;
 
-#define SUPERVISION_CYCLE_TIME_MS 1000
+#define POWEROFF_RETRY_DELAY_MS 1000
 #define SYS_POWEROFF_DELAY 500
+
+#define WDT_TIMEOUT_MS 30000U
+#define WDT_FEED_INTERVAL_MS 10000U
+
+static const struct device *wdt_dev;
+static int wdt_channel_id = -1;
 
 static atomic_t dfu_in_progress = ATOMIC_INIT(0);
 
 static void poweroff(struct k_work *work);
 K_WORK_DELAYABLE_DEFINE(poweroff_work, poweroff);
 
-static void supervise(struct k_work *work);
-K_WORK_DELAYABLE_DEFINE(supervision_work, supervise);
+static void wdt_feed_handler(struct k_work *work);
+K_WORK_DELAYABLE_DEFINE(wdt_feed_work, wdt_feed_handler);
+
+static void wdt_feed_handler(struct k_work *work)
+{
+	ARG_UNUSED(work);
+
+	if (wdt_dev != NULL && wdt_channel_id >= 0) {
+		(void)wdt_feed(wdt_dev, wdt_channel_id);
+		k_work_schedule(&wdt_feed_work, K_MSEC(WDT_FEED_INTERVAL_MS));
+	}
+}
+
+static void wdt_init(void)
+{
+	wdt_dev = DEVICE_DT_GET(DT_NODELABEL(wdt0));
+	if (!device_is_ready(wdt_dev)) {
+		LOG_ERR("Watchdog device not ready");
+		wdt_dev = NULL;
+		return;
+	}
+
+	struct wdt_timeout_cfg wdt_cfg = {
+		.window = {
+			.min = 0U,
+			.max = WDT_TIMEOUT_MS,
+		},
+		.callback = NULL,
+		.flags = WDT_FLAG_RESET_SOC,
+	};
+
+	wdt_channel_id = wdt_install_timeout(wdt_dev, &wdt_cfg);
+	if (wdt_channel_id < 0) {
+		LOG_ERR("Watchdog install timeout failed (rc %d)", wdt_channel_id);
+		return;
+	}
+
+	int err = wdt_setup(wdt_dev, WDT_OPT_PAUSE_HALTED_BY_DBG | WDT_OPT_PAUSE_IN_SLEEP);
+	if (err != 0) {
+		LOG_ERR("Watchdog setup failed (rc %d)", err);
+		wdt_channel_id = -1;
+		return;
+	}
+
+	(void)wdt_feed(wdt_dev, wdt_channel_id);
+	k_work_schedule(&wdt_feed_work, K_MSEC(WDT_FEED_INTERVAL_MS));
+	LOG_INF("Hardware watchdog started (timeout %ums)", WDT_TIMEOUT_MS);
+}
 
 static bool poweroff_is_blocked(void)
 {
@@ -55,6 +109,44 @@ static bool poweroff_is_blocked(void)
 	return false;
 }
 
+static void evaluate_wake_state(void)
+{
+	if (!gpio_is_ready_dt(&wake_signal)) {
+		return;
+	}
+
+	int val = gpio_pin_get_dt(&wake_signal);
+	if (val == 0) {
+		if (!poweroff_is_blocked()) {
+			LOG_INF("Will power off in %dms", SYS_POWEROFF_DELAY);
+			k_work_reschedule(&poweroff_work, K_MSEC(SYS_POWEROFF_DELAY));
+		} else {
+			LOG_DBG("Wake signal inactive, deferring poweroff while BLE/DFU is active");
+		}
+	} else {
+		k_work_cancel_delayable(&poweroff_work);
+	}
+}
+
+static void on_bluetooth_shutdown(void)
+{
+	evaluate_wake_state();
+}
+
+static void wake_cb_handler(const struct device *dev, struct gpio_callback *cb, uint32_t pins)
+{
+	ARG_UNUSED(dev);
+	ARG_UNUSED(cb);
+	ARG_UNUSED(pins);
+
+	int val = gpio_pin_get_dt(&wake_signal);
+	if (val == 0) {
+		k_work_reschedule(&poweroff_work, K_MSEC(SYS_POWEROFF_DELAY));
+	} else {
+		k_work_cancel_delayable(&poweroff_work);
+	}
+}
+
 static enum mgmt_cb_return dfu_status_cb(uint32_t event, enum mgmt_cb_return _prev_status,
                                 int32_t *_rc, uint16_t *_group, bool *_abort_more,
                                 void *_data, size_t _data_size)
@@ -68,10 +160,12 @@ static enum mgmt_cb_return dfu_status_cb(uint32_t event, enum mgmt_cb_return _pr
 
 	if (event == MGMT_EVT_OP_IMG_MGMT_DFU_STARTED) {
 		atomic_set(&dfu_in_progress, 1);
+		k_work_cancel_delayable(&poweroff_work);
 		LOG_INF("DFU started; blocking poweroff");
 	} else if (event == MGMT_EVT_OP_IMG_MGMT_DFU_STOPPED) {
 		atomic_set(&dfu_in_progress, 0);
 		LOG_INF("DFU stopped");
+		evaluate_wake_state();
 	} else if (event == MGMT_EVT_OP_IMG_MGMT_DFU_PENDING) {
 		atomic_set(&dfu_in_progress, 0);
 		// reset boot count on firmware update
@@ -100,36 +194,42 @@ static struct mgmt_callback dfu_pending_reg = {
 
 static void poweroff(struct k_work *work)
 {
+	ARG_UNUSED(work);
+
 	if (poweroff_is_blocked())
 	{
 		LOG_INF("Poweroff deferred: BLE/DFU active");
-		k_work_schedule(&supervision_work, K_MSEC(SUPERVISION_CYCLE_TIME_MS));
 		return;
 	}
 
 	if (gpio_pin_get_dt(&wake_signal) != 0)
 	{
 		LOG_INF("Poweroff cancelled: wake signal active again");
-		k_work_schedule(&supervision_work, K_MSEC(SUPERVISION_CYCLE_TIME_MS));
 		return;
 	}
 
+	(void)gpio_remove_callback(wake_signal.port, &wake_cb_data);
 	int ret = gpio_pin_interrupt_configure_dt(&wake_signal, GPIO_INT_LEVEL_ACTIVE);
 
 	if (ret != 0)
 	{
-		LOG_ERR("Error %d: failed to configure interrupt on %s pin %d",
+		LOG_ERR("Error %d: failed to configure wake interrupt on %s pin %d",
 			ret, wake_signal.port->name, wake_signal.pin);
 
-		k_work_schedule(&supervision_work, K_MSEC(SUPERVISION_CYCLE_TIME_MS));
+		(void)gpio_add_callback(wake_signal.port, &wake_cb_data);
+		(void)gpio_pin_interrupt_configure_dt(&wake_signal, GPIO_INT_EDGE_BOTH);
+		k_work_schedule(&poweroff_work, K_MSEC(POWEROFF_RETRY_DELAY_MS));
 	}
 	else
 	{
 		LOG_INF("Set up wake signal at %s pin %d", wake_signal.port->name, wake_signal.pin);
 
-		/* Cleanly shut down radios and flush pending settings before poweroff */
+		k_work_cancel_delayable(&wdt_feed_work);
+
+		/* Cleanly shut down radios, flush pending settings, and disconnect SPI pins */
 		(void)stop_ant_device();
 		(void)stop_bluetooth_services();
+		spim_suspend();
 
 		/* Update the retained state */
 		retained_inc_off_count();
@@ -142,32 +242,12 @@ static void poweroff(struct k_work *work)
 	}
 }
 
-static void supervise(struct k_work *work)
-{
-	int val = gpio_pin_get_dt(&wake_signal);
-
-	if (val == 0)
-	{
-		if (poweroff_is_blocked())
-		{
-			LOG_DBG("Wake signal inactive, deferring poweroff while BLE/DFU is active");
-			k_work_schedule(&supervision_work, K_MSEC(SUPERVISION_CYCLE_TIME_MS));
-		}
-		else
-		{
-			LOG_INF("Will power off in %dms", SYS_POWEROFF_DELAY);
-			k_work_schedule(&poweroff_work, K_MSEC(SYS_POWEROFF_DELAY));
-		}
-	}
-	else
-	{
-		k_work_schedule(&supervision_work, K_MSEC(SUPERVISION_CYCLE_TIME_MS));
-	}
-}
-
 int main(void)
 {
 	int ret;
+
+	///////////////////////////////////////////
+	wdt_init();
 
 	///////////////////////////////////////////
 	LOG_INF("reading BOOT state...");
@@ -188,6 +268,7 @@ int main(void)
 	mgmt_callback_register(&dfu_started_reg);
 	mgmt_callback_register(&dfu_stopped_reg);
 	mgmt_callback_register(&dfu_pending_reg);
+	bluetooth_set_shutdown_cb(on_bluetooth_shutdown);
 
 	///////////////////////////////////////////
 	LOG_INF("initializing settings storage...");
@@ -240,6 +321,23 @@ int main(void)
 		return EXIT_FAILURE;
 	}
 
+	gpio_init_callback(&wake_cb_data, wake_cb_handler, BIT(wake_signal.pin));
+	ret = gpio_add_callback(wake_signal.port, &wake_cb_data);
+	if (ret != 0)
+	{
+		LOG_ERR("Error %d: failed to add wake callback on %s pin %d",
+			   ret, wake_signal.port->name, wake_signal.pin);
+		return EXIT_FAILURE;
+	}
+
+	ret = gpio_pin_interrupt_configure_dt(&wake_signal, GPIO_INT_EDGE_BOTH);
+	if (ret != 0)
+	{
+		LOG_ERR("Error %d: failed to configure wake edge interrupt on %s pin %d",
+			   ret, wake_signal.port->name, wake_signal.pin);
+		return EXIT_FAILURE;
+	}
+
 	///////////////////////////////////////////
 	LOG_INF("starting SPI sensor interface...");
 	ret = spim_init();
@@ -249,9 +347,8 @@ int main(void)
 	}
 
 	///////////////////////////////////////////
-	LOG_INF("Scheduling application supervision");
-	k_work_schedule(&supervision_work, K_MSEC(SUPERVISION_CYCLE_TIME_MS));
-	
+	LOG_INF("Evaluating initial wake signal state");
+	evaluate_wake_state();
 
 	return EXIT_SUCCESS;
 }

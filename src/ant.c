@@ -38,6 +38,7 @@ static atomic_t ant_started = ATOMIC_INIT(0);
 
 static bool has_pressure_reading;
 static int16_t last_pressure_hpa;
+static struct sensor_volt_filter_t volt_filter;
 
 static struct {
   bool save_role;
@@ -253,8 +254,14 @@ void ant_sensor_data_handler_cb(const struct zbus_channel *chan)
 
   LOG_DBG("Updating ANT+ pages with sensor data");
 
+  uint32_t operating_time = (uint32_t)retained_get_uptime_seconds();
+
+  k_spinlock_key_t key = k_spin_lock(&tpms.lock);
+
+  int16_t filtered_voltage_mv = sensor_volt_filter_update(&volt_filter, msg->voltage_mv);
+
   // page 82: battery state and uptime
-  uint8_t battery_perc = battery_level_percent(msg->voltage_mv);
+  uint8_t battery_perc = battery_level_percent(filtered_voltage_mv);
   ANT_COMMON_page82_BATTERY_STATE battery_state = ANT_COMMON_page82_BATTERY_STATE_INVALID;
   if(battery_perc >= 100)
   {
@@ -283,16 +290,12 @@ void ant_sensor_data_handler_cb(const struct zbus_channel *chan)
     battery_state = ANT_COMMON_page82_BATTERY_STATE_LOW;
   }
 
-  uint32_t operating_time = (uint32_t)retained_get_uptime_seconds();
-
-  k_spinlock_key_t key = k_spin_lock(&tpms.lock);
-
   last_pressure_hpa = msg->pressure_hpa;
   has_pressure_reading = true;
   update_page1_pressure_and_alarms_locked();
 
   tpms.page_82.operating_time = operating_time;
-  tpms.page_82.battery_voltage_mv = (uint16_t)msg->voltage_mv;
+  tpms.page_82.battery_voltage_mv = (uint16_t)filtered_voltage_mv;
   tpms.page_82.battery_status = battery_state;
 
   k_spin_unlock(&tpms.lock, key);
@@ -346,6 +349,7 @@ static int profile_setup(void)
                                       (void*)&alarm_thres_init, sizeof(alarm_thres_init));
 
   k_spinlock_key_t key = k_spin_lock(&tpms.lock);
+  sensor_volt_filter_reset(&volt_filter);
   tpms.page_1.role = role;
   tpms.page_16.role = role;
   tpms.page_16.alarm_low_pressure = alarm_low;
@@ -359,6 +363,13 @@ static int profile_setup(void)
   tpms.page_82.battery_count = 0xf;
   tpms.page_82.battery_id = 0xf;
   k_spin_unlock(&tpms.lock, key);
+
+  err = ant_channel_radio_tx_power_set(tpms.channel_number, RADIO_TX_POWER_LVL_4, 0);
+  if (err != 0) {
+    LOG_WRN("ant_channel_radio_tx_power_set (+4 dBm) failed: %d", err);
+  } else {
+    LOG_INF("ANT+ TX power set to +4 dBm");
+  }
 
   err = ant_tpms_sens_open(&tpms);
   if (err) {

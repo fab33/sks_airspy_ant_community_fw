@@ -19,8 +19,11 @@
 #define BT_CFG_SRV_DEVID_CHRX_UUID BT_UUID_DECLARE_128(BT_CFG_SRV_DEVID_CHRX_UUID_ENC)
 
 
+typedef void (*bt_shutdown_cb_t)(void);
+
 void start_bluetooth_services(void);
 int stop_bluetooth_services(void);
 bool bluetooth_is_active(void);
+void bluetooth_set_shutdown_cb(bt_shutdown_cb_t cb);
 
 #endif // INCLUDE_BLUETOOTH_H__
