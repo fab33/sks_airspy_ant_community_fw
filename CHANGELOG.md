@@ -16,6 +16,7 @@
   - Configurable `ANT+ TX Power` (`0..4`, default `4` = `+4 dBm`) persisted in NVS
   - Read-only UTF-8 `Diagnostics` (raw & compensated pressure, temperature, smoothed voltage, FXTH87 flags, FW version, uptime)
 - Hardware watchdog (`30 s` timeout, paused in sleep and SWD debug)
+- Universal SV + TL `2249` FXTH87 support: automatic `INT` (`P0.22`) polarity detection (active-LOW / active-HIGH) and `INT`-based inactivity sleep/wakeup when `WAKE` (`P0.25`) is unused
 - Dedicated workqueue for bit-bang SPI reception (`spim_work_q`)
 - 8-sample moving average filter on battery voltage (`voltage_mv`)
 - Local pure-C host unit tests (`tests/unit`)
@@ -36,6 +37,7 @@
 - Deferred NVS writes out of ANT+ Page 16 callback via `k_work`, persisted Page 16 reset, evaluated low/high alarms independently, and immediately refreshed Page 1 on config updates
 - Fixed Page 70 / `message_counter` overshoot, Page 16 enum bitfield portability, Page 81 SW version encoding (`MAJOR*10+MINOR` / `PATCHLEVEL`), and concurrent access to `tpms` and `retained`
 - Defensive fixes in `spi.c`, `settings.c`, `bluetooth.c`, `common.c`, `main.c`, and `ant_tpms.c`
+- Pinned `retained` state to a reserved 64-byte window at the top of SRAM (`0x2000FFC0..0x2000FFFF`) so MCUboot never overwrites boot/uptime counters across resets
 
 ## [1.3.3] 2026-05-16
 ### Added
